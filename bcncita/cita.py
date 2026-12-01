@@ -1541,7 +1541,12 @@ def phone_mail(driver: webdriver, context: CustomerProfile):
     deadline = time.time() + max(ACCITAR_SETTLE_S, 30)
     while time.time() < deadline:
         try:
-            if detect_page_state(driver) != PageState.CONTACT_INFO:
+            # Stop only on a recognised next page: a half-loaded page reads
+            # UNKNOWN and must not end the wait.
+            if detect_page_state(driver) in (*_OFFER_STATES, PageState.CONFIRMATION,
+                                             PageState.SUCCESS, PageState.RATE_LIMITED,
+                                             PageState.NO_APPOINTMENTS, PageState.ERROR,
+                                             PageState.SESSION_EXPIRED):
                 break
         except Exception:
             pass
