@@ -83,7 +83,8 @@ ACCITAR_OFFER_HOLD_S = float(os.environ.get("ACCITAR_OFFER_HOLD_S", "1800"))
 ALERT_DEDUPE_S = float(os.environ.get("ALERT_DEDUPE_S", "600"))
 _OFFER_STATES = (PageState.SLOT_SELECTION_TABLE, PageState.SLOT_SELECTION_5MIN)
 _ACCITAR_KNOWN_STATES = (PageState.RATE_LIMITED, PageState.SESSION_EXPIRED,
-                         PageState.NO_APPOINTMENTS, *_OFFER_STATES)
+                         PageState.NO_APPOINTMENTS, PageState.OFFICE_SELECTION,
+                         *_OFFER_STATES)
 # Pages that end the wait for acValidarEntrada. NO_APPOINTMENTS is not one: the
 # acEntrada page still on screen reads as it (only the acCitar URL counts).
 _ACVALIDAR_SETTLED_STATES = (PageState.VALIDATION_PAGE, PageState.RATE_LIMITED,
@@ -2103,6 +2104,33 @@ def cycle_cita(
         _clave_event("good_check")
         context._rate_limit_count = 0  # clean cycle reached the citas page
         return None
+    if page_state == PageState.OFFICE_SELECTION:
+        # Citas exist: ICP shows "Opciones de la cita" (office list, idSede)
+        # before the contact page (phone + email) and the slot page. Until
+        # 2026-12-01 this page fell through to "unexpected" and parked the
+        # browser, so phone and email were never filled.
+        logging.info("[con-Cl@ve 5] acCitar — OFFICE PAGE: citas offered; selecting office")
+        context._rate_limit_count = 0
+        _mark_offer_parked(driver)
+        result = None
+        try:
+            if office_selection(driver, context):
+                logging.info("[con-Cl@ve 6] office chosen — filling phone + email")
+                result = phone_mail(driver, context)
+            return result
+        finally:
+            if result:
+                _clear_offer_park()
+            else:
+                try:
+                    url = url_no_query(driver.current_url)
+                except Exception:
+                    url = ""
+                _urgent_offer_push(
+                    "Office page seen but automatic booking did not finish.",
+                    url, "",
+                )
+
     if page_state in _OFFER_STATES:
         logging.info(f"[con-Cl@ve 5] acCitar — OFFER PAGE ({page_state.name})! Handing off to cita_selection")
         context._rate_limit_count = 0
