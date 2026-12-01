@@ -1585,6 +1585,27 @@ def log_backoff(details):
 PORTADA_NO_JS = "NO_JS"
 
 
+def _tramite_group_for(driver: webdriver, op_param, op_val):
+    """Name of the trámite <select> on the portada that offers op_val.
+    The site moves trámites between its dropdowns: on 2026-12-01 Barcelona's
+    4010 and 4047 moved from tramiteGrupo[0] to tramiteGrupo[1], and every
+    cycle failed with "Cannot locate option with value: 4010". Look the value
+    up in every tramiteGrupo[N] select; fall back to op_param if none has it."""
+    try:
+        found = driver.find_elements(
+            By.XPATH,
+            f"//select[starts-with(@name, 'tramiteGrupo')][option[@value='{op_val}']]",
+        )
+        if found:
+            name = found[0].get_attribute("name")
+            if name and name != op_param:
+                logging.info(f"Trámite {op_val} is in {name}, not {op_param}")
+            return name or op_param
+    except Exception:
+        pass
+    return op_param
+
+
 def _select_and_submit_tramite(driver: webdriver, context: CustomerProfile, op_param, op_val):
     """Replicate the REAL human portada flow: pick the office (sede) + trámite on
     the form and submit via envia() — instead of GET-ing the acInfo deep-link,
@@ -1598,6 +1619,12 @@ def _select_and_submit_tramite(driver: webdriver, context: CustomerProfile, op_p
     # selection page; real-click attempts got intercepted by the header overlay.
     for attempt in range(4):
         tramite = driver.find_elements(By.NAME, op_param)
+        if not tramite:
+            # Still on the portada if any trámite dropdown remains.
+            tramite = driver.find_elements(By.XPATH, "//select[starts-with(@name, 'tramiteGrupo')]")
+        if tramite:
+            op_param = _tramite_group_for(driver, op_param, op_val)
+            tramite = driver.find_elements(By.NAME, op_param)
         if not tramite:
             logging.info(f"Trámite+office submitted (attempt {attempt}); advanced")
             return True
@@ -1642,7 +1669,7 @@ def _select_and_submit_tramite(driver: webdriver, context: CustomerProfile, op_p
                 time.sleep(0.6)
         except Exception:
             pass
-        if not driver.find_elements(By.NAME, op_param):
+        if not driver.find_elements(By.XPATH, "//select[starts-with(@name, 'tramiteGrupo')]"):
             logging.info(f"Trámite+office submitted (attempt {attempt + 1}); advanced")
             return True
     logging.warning("Still on selection page after 4 submit attempts")
@@ -1812,7 +1839,7 @@ def cycle_cita(
     """
     global _clave_blocked, _last_qr_left, _qr_stretch_start, _qr_stretch_visits, _qr_stretch_warned
     _clave_blocked = False
-    # initial_page navigates the portada (sede=99 + tramiteGrupo[0]=4010, envia())
+    # initial_page navigates the portada (sede=99 + the tramiteGrupo[N] that offers 4010, envia())
     # and lands on acInfo (PageState.INSTRUCTIONS — has btnEntrar + btnAccesoClave).
     start = initial_page(driver, context, fast_forward_url, fast_forward_url2)
     if start == PORTADA_NO_JS:
