@@ -989,6 +989,11 @@ def start_with(driver: webdriver, context: CustomerProfile, cycles: int = CYCLES
             msg = str(e).split("\n")[0] if str(e) else type(e).__name__
             logging.error(f"Error: {msg}")
             context._icp_session_dirty = True
+            if LAST_4010_OFFER:
+                # An offer/office page is parked for Neil on noVNC: do not
+                # start the next cycle from the portada over it.
+                logging.warning("Error with an offer parked — stopping cycles; browser stays parked")
+                break
             continue
 
         if result:
@@ -1363,17 +1368,22 @@ def select_office(driver: webdriver, context: CustomerProfile):
                     logging.error(e)
                     if context.operation_code == OperationType.RECOGIDA_DE_TARJETA:
                         return None
-        for i in range(5):
-            options = list(
-                filter(lambda o: o.get_attribute("value") != "", select.options)
-            )
-            default_count = len(select.options)
-            first_element = 0 if len(options) == default_count else 1
-            select.select_by_index(random.randint(first_element, default_count - 1))
-            if el.get_attribute("value") not in context.except_offices:
-                return True
-            continue
-        return None
+        # No OFFICES configured: pick the listed office closest to Sant Joan
+        # Despí (_OFFICE_PROXIMITY), not a random one. Ties keep page order.
+        choices = []
+        for pos, o in enumerate(select.options):
+            val = (o.get_attribute("value") or "").strip()
+            if not val or val in ("-1", "0") or val in context.except_offices:
+                continue
+            choices.append((office_proximity_rank(o.text), pos, val, o.text.strip()))
+        if not choices:
+            logging.error("Office list has no selectable office")
+            _capture_diagnostics(driver, "office-list-empty")
+            return None
+        rank, _pos, val, label = min(choices)
+        select.select_by_value(val)
+        logging.info(f"Office chosen: {label} (rank {rank}, {len(choices)} listed)")
+        return True
 
 
 def handle_validation_page(driver: webdriver, context: CustomerProfile):
@@ -1526,6 +1536,16 @@ def phone_mail(driver: webdriver, context: CustomerProfile):
         pass
     add_reason(driver, context)
     submit_form_resilient(driver, "enviar();", BTN_ENVIAR)
+    # The contact page already has a <body>, so cita_selection could read it
+    # before the slot page loads. Wait until the page is no longer CONTACT_INFO.
+    deadline = time.time() + max(ACCITAR_SETTLE_S, 30)
+    while time.time() < deadline:
+        try:
+            if detect_page_state(driver) != PageState.CONTACT_INFO:
+                break
+        except Exception:
+            pass
+        time.sleep(1)
     return cita_selection(driver, context)
 
 
