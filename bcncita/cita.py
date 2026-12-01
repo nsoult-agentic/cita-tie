@@ -83,7 +83,8 @@ ACCITAR_OFFER_HOLD_S = float(os.environ.get("ACCITAR_OFFER_HOLD_S", "1800"))
 ALERT_DEDUPE_S = float(os.environ.get("ALERT_DEDUPE_S", "600"))
 _OFFER_STATES = (PageState.SLOT_SELECTION_TABLE, PageState.SLOT_SELECTION_5MIN)
 _ACCITAR_KNOWN_STATES = (PageState.RATE_LIMITED, PageState.SESSION_EXPIRED,
-                         PageState.NO_APPOINTMENTS, *_OFFER_STATES)
+                         PageState.NO_APPOINTMENTS, PageState.OFFICE_SELECTION,
+                         *_OFFER_STATES)
 # Pages that end the wait for acValidarEntrada. NO_APPOINTMENTS is not one: the
 # acEntrada page still on screen reads as it (only the acCitar URL counts).
 _ACVALIDAR_SETTLED_STATES = (PageState.VALIDATION_PAGE, PageState.RATE_LIMITED,
@@ -988,6 +989,11 @@ def start_with(driver: webdriver, context: CustomerProfile, cycles: int = CYCLES
             msg = str(e).split("\n")[0] if str(e) else type(e).__name__
             logging.error(f"Error: {msg}")
             context._icp_session_dirty = True
+            if LAST_4010_OFFER:
+                # An offer/office page is parked for Neil on noVNC: do not
+                # start the next cycle from the portada over it.
+                logging.warning("Error with an offer parked — stopping cycles; browser stays parked")
+                break
             continue
 
         if result:
@@ -1362,17 +1368,22 @@ def select_office(driver: webdriver, context: CustomerProfile):
                     logging.error(e)
                     if context.operation_code == OperationType.RECOGIDA_DE_TARJETA:
                         return None
-        for i in range(5):
-            options = list(
-                filter(lambda o: o.get_attribute("value") != "", select.options)
-            )
-            default_count = len(select.options)
-            first_element = 0 if len(options) == default_count else 1
-            select.select_by_index(random.randint(first_element, default_count - 1))
-            if el.get_attribute("value") not in context.except_offices:
-                return True
-            continue
-        return None
+        # No OFFICES configured: pick the listed office closest to Sant Joan
+        # Despí (_OFFICE_PROXIMITY), not a random one. Ties keep page order.
+        choices = []
+        for pos, o in enumerate(select.options):
+            val = (o.get_attribute("value") or "").strip()
+            if not val or val in ("-1", "0") or val in context.except_offices:
+                continue
+            choices.append((office_proximity_rank(o.text), pos, val, o.text.strip()))
+        if not choices:
+            logging.error("Office list has no selectable office")
+            _capture_diagnostics(driver, "office-list-empty")
+            return None
+        rank, _pos, val, label = min(choices)
+        select.select_by_value(val)
+        logging.info(f"Office chosen: {label} (rank {rank}, {len(choices)} listed)")
+        return True
 
 
 def handle_validation_page(driver: webdriver, context: CustomerProfile):
@@ -1525,6 +1536,21 @@ def phone_mail(driver: webdriver, context: CustomerProfile):
         pass
     add_reason(driver, context)
     submit_form_resilient(driver, "enviar();", BTN_ENVIAR)
+    # The contact page already has a <body>, so cita_selection could read it
+    # before the slot page loads. Wait until the page is no longer CONTACT_INFO.
+    deadline = time.time() + max(ACCITAR_SETTLE_S, 30)
+    while time.time() < deadline:
+        try:
+            # Stop only on a recognised next page: a half-loaded page reads
+            # UNKNOWN and must not end the wait.
+            if detect_page_state(driver) in (*_OFFER_STATES, PageState.CONFIRMATION,
+                                             PageState.SUCCESS, PageState.RATE_LIMITED,
+                                             PageState.NO_APPOINTMENTS, PageState.ERROR,
+                                             PageState.SESSION_EXPIRED):
+                break
+        except Exception:
+            pass
+        time.sleep(1)
     return cita_selection(driver, context)
 
 
@@ -2103,6 +2129,33 @@ def cycle_cita(
         _clave_event("good_check")
         context._rate_limit_count = 0  # clean cycle reached the citas page
         return None
+    if page_state == PageState.OFFICE_SELECTION:
+        # Citas exist: ICP shows "Opciones de la cita" (office list, idSede)
+        # before the contact page (phone + email) and the slot page. Until
+        # 2026-12-01 this page fell through to "unexpected" and parked the
+        # browser, so phone and email were never filled.
+        logging.info("[con-Cl@ve 5] acCitar — OFFICE PAGE: citas offered; selecting office")
+        context._rate_limit_count = 0
+        _mark_offer_parked(driver)
+        result = None
+        try:
+            if office_selection(driver, context):
+                logging.info("[con-Cl@ve 6] office chosen — filling phone + email")
+                result = phone_mail(driver, context)
+            return result
+        finally:
+            if result:
+                _clear_offer_park()
+            else:
+                try:
+                    url = url_no_query(driver.current_url)
+                except Exception:
+                    url = ""
+                _urgent_offer_push(
+                    "Office page seen but automatic booking did not finish.",
+                    url, "",
+                )
+
     if page_state in _OFFER_STATES:
         logging.info(f"[con-Cl@ve 5] acCitar — OFFER PAGE ({page_state.name})! Handing off to cita_selection")
         context._rate_limit_count = 0
