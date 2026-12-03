@@ -45,9 +45,10 @@ services:
       - SMS_PUBLIC_URL=http://172.16.10.25:8085
       - HOT_CYCLES=12
       # Scheduled pause (YYYY-MM-DD): no checks and no alerts until
-      # then (ends 11:00 local). Neil is abroad 2026-10-27 -> 2026-12-08 (SWISS ZA46PS lands BCN Dec 8
-      # 12:10, brain #4255); resume one week before. Empty = no pause.
-      - PAUSE_UNTIL=2026-12-01
+      # then (ends 11:00 local). Paused while Neil has a fingerprint appointment
+      # at Comisaría Cornellà on 2026-12-10 08:30 (police letter, brain #4733),
+      # so the bot cannot book a second one. Empty = no pause.
+      - PAUSE_UNTIL=2026-12-11
       # Step 2: drive the long-lived cita-browser via Remote WebDriver so code
       # redeploys reattach the existing (Cl@ve-authed) session instead of restarting it.
       - WEBDRIVER_URL=http://cita-browser:4444
